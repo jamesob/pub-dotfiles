@@ -5,20 +5,21 @@
 // dependency replaced by the Go standard library so the program is one file
 // you can run directly:
 //
-//     go run yubikey-touch-detector.go            # detect touches + show the Sway bar
-//     go run yubikey-touch-detector.go -no-bar    # detection only (no swaynag bar)
-//     go run yubikey-touch-detector.go -v -stdout # debug log on stderr + event codes
+//	go run yubikey-touch-detector.go            # detect touches + show the Sway bar
+//	go run yubikey-touch-detector.go -no-bar    # detection only (no swaynag bar)
+//	go run yubikey-touch-detector.go -v -stdout # debug log on stderr + event codes
 //
 // Or build a static binary:  go build -o ytd yubikey-touch-detector.go
 //
 // Substitutions vs. upstream:
-//   rjeczalik/notify  -> raw inotify via syscall
-//   vtolstov/go-ioctl -> HIDIOC* request numbers computed inline + SYS_IOCTL
-//   deckarep/golang-set -> map[string]struct{}
-//   sirupsen/logrus   -> stdlib log
-//   coreos/go-systemd -> dropped (no socket activation; we create our own socket)
-//   proglottis/gpgme  -> Assuan "LEARN" spoken directly over the gpg-agent
-//                        unix socket (same busy-check signal, no cgo)
+//
+//	rjeczalik/notify  -> raw inotify via syscall
+//	vtolstov/go-ioctl -> HIDIOC* request numbers computed inline + SYS_IOCTL
+//	deckarep/golang-set -> map[string]struct{}
+//	sirupsen/logrus   -> stdlib log
+//	coreos/go-systemd -> dropped (no socket activation; we create our own socket)
+//	proglottis/gpgme  -> Assuan "LEARN" spoken directly over the gpg-agent
+//	                     unix socket (same busy-check signal, no cgo)
 //
 // Added on top of upstream: a built-in swaynag "Touch your YubiKey" bar that
 // appears while any touch is pending and disappears once it resolves, so this
@@ -252,10 +253,10 @@ const (
 
 	u2fSWConditionsNotSatisfied = 0x6985
 
-	hidItemTypeGlobal        = 1
-	hidItemTypeLocal         = 2
-	hidGlobalItemTagUsagePg  = 0
-	hidLocalItemTagUsage     = 0
+	hidItemTypeGlobal       = 1
+	hidItemTypeLocal        = 2
+	hidGlobalItemTagUsagePg = 0
+	hidLocalItemTagUsage    = 0
 )
 
 // ---------------------------------------------------------------------------
@@ -788,9 +789,10 @@ func setupUnixSocket(hub *Hub) {
 // ("GPG"/"U2F"/"MAC") so overlapping requests don't clear the bar early.
 // ---------------------------------------------------------------------------
 
-func runSwaynagBar(events <-chan Message, message, edge, color string) {
+func runSwaynagBar(events <-chan Message, message, edge, color string, delay time.Duration) {
 	pending := make(map[string]struct{})
 	var cmd *exec.Cmd
+	var showAt <-chan time.Time     // debounced show; nil = not armed
 	dead := make(chan *exec.Cmd, 8) // a spawned bar reports its own exit here
 
 	show := func() {
@@ -840,9 +842,24 @@ func runSwaynagBar(events <-chan Message, message, edge, color string) {
 				delete(pending, s[:3])
 			}
 			if len(pending) > 0 {
-				show()
+				// Debounce: touches satisfied from a cached consent (pushes,
+				// auto-signing) blink on and off well under `delay`, so wait
+				// it out and only render bar requests that are still pending.
+				if cmd == nil {
+					if delay <= 0 {
+						show()
+					} else if showAt == nil {
+						showAt = time.After(delay)
+					}
+				}
 			} else {
+				showAt = nil
 				hide()
+			}
+		case <-showAt:
+			showAt = nil
+			if len(pending) > 0 && cmd == nil {
+				show()
 			}
 		case c := <-dead:
 			// Only clear if it's the bar we currently track; a stale exit from
@@ -859,6 +876,7 @@ func runSwaynagBar(events <-chan Message, message, edge, color string) {
 func main() {
 	var verbose, stdout, noSocket, noBar bool
 	var barMsg, barEdge, barColor string
+	var barDelay time.Duration
 	flag.BoolVar(&verbose, "v", false, "enable debug logging on stderr")
 	flag.BoolVar(&stdout, "stdout", false, "print events to stdout")
 	flag.BoolVar(&noSocket, "no-socket", false, "disable the unix socket notifier")
@@ -866,6 +884,7 @@ func main() {
 	flag.StringVar(&barMsg, "bar-message", "🔐  Touch your YubiKey", "swaynag bar text")
 	flag.StringVar(&barEdge, "bar-edge", "bottom", "swaynag bar edge: top or bottom")
 	flag.StringVar(&barColor, "bar-color", "d00000", "swaynag bar background color (RRGGBB)")
+	flag.DurationVar(&barDelay, "bar-delay", 500*time.Millisecond, "show the bar only if a touch is still pending after this long; 0 = show instantly")
 	flag.Parse()
 
 	log.SetFlags(log.LstdFlags)
@@ -891,7 +910,7 @@ func main() {
 		if _, err := exec.LookPath("swaynag"); err != nil {
 			fmt.Fprintln(os.Stderr, "warning: swaynag not found in PATH; the Sway bar will not show (pass -no-bar to silence)")
 		}
-		go runSwaynagBar(hub.Subscribe(), barMsg, barEdge, barColor)
+		go runSwaynagBar(hub.Subscribe(), barMsg, barEdge, barColor, barDelay)
 	}
 	go watchU2F(hub)
 	go watchHMAC(hub)
