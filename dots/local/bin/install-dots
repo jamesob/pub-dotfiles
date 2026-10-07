@@ -110,7 +110,7 @@ if [[ "$CURRENT_PLATFORM" == "linux" ]]; then
     enable_systemd_units "$DOTS_DIR"
     [[ -d "$PLATFORM_DIR" ]] && enable_systemd_units "$PLATFORM_DIR"
     [[ -d "$HOST_DIR" ]] && enable_systemd_units "$HOST_DIR"
-    go build -o ~/.local/bin/yubikey-touch-detector ${SCRIPT_DIR}/bin/yubikey-touch-detector.go
+    "$DOTS_DIR/local/bin/ytd-deploy" || true
 fi
 echo
 echo "Done. Run 'install-pkgs' to install system packages."

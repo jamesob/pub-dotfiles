@@ -116,3 +116,5 @@ enable_systemd_units() {
 
 enable_systemd_units "$DOTS_DIR"
 [[ -d "$HOST_DIR" ]] && enable_systemd_units "$HOST_DIR"
+
+"$DOTS_DIR/local/bin/ytd-deploy" || true

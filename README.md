@@ -21,3 +21,4 @@ Much of this was written before the LLM days, but some of it wasn't.
 - [`cred-detect`](dots/local/bin/cred-detect): Scans directories for hardcoded secrets (AWS keys, tokens, JWTs, etc.) with whitelisting support
 - [`mon-ctrl`](dots/local/bin/mon-ctrl): DDC-CI monitor brightness and input control with time-of-day auto-adjust
 - [`media-touchpad.py`](dots/local/bin/media-touchpad.py): An interface I run on a cheap Chinese touchpad to manage audio and switch output speakers quickly
+- [`ytd-deploy`](dots/local/bin/ytd-deploy): Builds the YubiKey touch detector and hot-restarts any running instance onto the new binary; run by both installers, or by hand after a `git pull`

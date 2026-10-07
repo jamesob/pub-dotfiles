@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Build yubikey-touch-detector from the dotfiles repo and, if an instance is
+# currently running, cleanly restart it onto the new binary (SIGTERM lets the
+# process restore the SSH agent socket it proxies; never use SIGKILL).
+#
+# Safe to run any time: on machines without Go it only tries to restart an
+# existing instance; on machines with no running instance it only builds.
+# First start on a fresh Sway box comes from the sway config's exec line; a
+# start from here additionally requires an active wayland session (swaynag
+# needs $WAYLAND_DISPLAY).
+#
+# Invoked automatically by install.sh / install-dots; also fine to run by
+# hand after `git pull`:  ytd-deploy
+set -euo pipefail
+
+[[ "${OSTYPE:-}" == darwin* ]] && exit 0  # /proc + sway are linux-only
+
+BIN="$HOME/.local/bin/yubikey-touch-detector"
+SCRIPT_DIR="$(cd "$(dirname "$(realpath "$0")")" && pwd)"
+REPO_DIR="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || echo "$SCRIPT_DIR/../../..")"
+SRC="$REPO_DIR/bin/yubikey-touch-detector.go"
+
+mkdir -p "$HOME/.local/bin"
+
+if command -v go &>/dev/null; then
+    if [[ -f "$SRC" ]]; then
+        echo "ytd: building $SRC"
+        go build -o "$BIN" "$SRC"
+    else
+        echo "ytd: $SRC not found; skipping build" >&2
+    fi
+elif [[ ! -x "$BIN" ]]; then
+    echo "ytd: no Go toolchain and no prebuilt binary; cannot deploy" >&2
+    exit 0
+else
+    echo "ytd: no Go toolchain; skipping build (keeping $BIN)" >&2
+fi
+
+# Exact-command-line match so shells running this script never match.
+mapfile -t pids < <(pgrep -f -x "^$BIN( .*)*$" || true)
+if [[ ${#pids[@]} -eq 0 ]]; then
+    if [[ -x "$BIN" && -n "${WAYLAND_DISPLAY:-}" ]]; then
+        echo "ytd: not running; starting (session has \$WAYLAND_DISPLAY)"
+        setsid "$BIN" >/dev/null 2>&1 &
+    else
+        echo "ytd: not running; nothing to restart (first start happens at sway login)"
+    fi
+    exit 0
+fi
+
+# Preserve the running instance's flags (sway config may pass custom ones).
+# `read` exits nonzero on EOF without trailing newline; the echo avoids set -e.
+read -r -a args < <(tr '\0' ' ' <"/proc/${pids[0]}/cmdline"; echo)
+args=("${args[@]:1}")
+
+echo "ytd: restarting ${pids[*]} (SIGTERM; cleanup restores the agent socket)"
+kill -TERM "${pids[@]}" 2>/dev/null || true
+for _ in $(seq 20); do
+    kill -0 "${pids[@]}" 2>/dev/null || break
+    sleep 0.1
+done
+if kill -0 "${pids[@]}" 2>/dev/null; then
+    echo "ytd: instance(s) ${pids[*]} did not exit in 2s; NOT force-killing (socket would be left moved aside)" >&2
+    exit 1
+fi
+[[ -n "${WAYLAND_DISPLAY:-}" ]] || echo "ytd: warning: no \$WAYLAND_DISPLAY; the swaynag bar will not show" >&2
+setsid "$BIN" ${args[@]+"${args[@]}"} >/dev/null 2>&1 &
+echo "ytd: restarted with args[${args[*]:-none}]"
