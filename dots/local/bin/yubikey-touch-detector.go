@@ -843,10 +843,11 @@ func runSwaynagBar(events <-chan Message, message, edge, color string, delay tim
 			}
 			if len(pending) > 0 {
 			// Debounce: cached-consent card work (pushes, auto-signing, and
-			// the HMAC-challenge blink that happens on every OPG card
-			// access) keeps events pending ~0.5-1s, while a real missing
-			// touch stays pending for seconds of human reaction time. Wait
-			// out `delay` and render only requests still pending.
+			// the HMAC-challenge blink on every OPG card access) keeps
+			// events pending ~0.5-1s, and even genuine prompts resolve in
+			// ~2s when the hand is already on the card. Wait out `delay`
+			// and render only requests still pending; a user who needs the
+			// reminder still gets it, just `delay` late.
 				if cmd == nil {
 					if delay <= 0 {
 						show()
@@ -886,7 +887,7 @@ func main() {
 	flag.StringVar(&barMsg, "bar-message", "🔐  Touch your YubiKey", "swaynag bar text")
 	flag.StringVar(&barEdge, "bar-edge", "bottom", "swaynag bar edge: top or bottom")
 	flag.StringVar(&barColor, "bar-color", "d00000", "swaynag bar background color (RRGGBB)")
-	flag.DurationVar(&barDelay, "bar-delay", 1*time.Second, "show the bar only if a touch is still pending after this long; 0 = show instantly")
+	flag.DurationVar(&barDelay, "bar-delay", 2500*time.Millisecond, "show the bar only if a touch is still pending after this long; 0 = show instantly")
 	flag.Parse()
 
 	log.SetFlags(log.LstdFlags)
