@@ -7,6 +7,11 @@ alias tmuxgo='tmux attach-session -t'
 alias tmuxnew='tmux new-session -s'
 alias tsw='tmux split-window'
 
+# macOS has a native `open`; bridge it elsewhere
+if [[ "$OSTYPE" != darwin* ]]; then
+  alias open='xdg-open'
+fi
+
 tmux-change-prefix() {
   tmux set -g prefix C-b
 }
