@@ -232,6 +232,14 @@ if mounts:
                     f"{WH}{fmt_iops(iops)} IOPS{RST} {DIM}4k randread{RST}")
             else:
                 row(fs["target"], f"{info}   {DIM}fio run failed{RST}")
+            if fs["fstype"] == "zfs":
+                # Direct I/O bypasses the ARC, and sub-recordsize random reads
+                # fetch whole records, so the 4k IOPS figure wildly understates
+                # real (cached) performance.
+                rs = run(f"zfs get -H -o value recordsize {shlex.quote(fs['source'])}")
+                amp = f"; 4k reads fetch whole {rs} records" if rs else ""
+                print(f"    {'':<21}{DIM}zfs: direct I/O bypasses ARC{amp} — "
+                      f"real cached reads are far faster{RST}")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # PCIe
