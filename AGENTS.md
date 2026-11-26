@@ -1,5 +1,8 @@
 # AGENTS.md
 
+Nothing sensitive (credentials, privileged information about my infrastructure, etc.)
+should ever be committed to this repo.
+
 ## Git
 
 - Commit every change immediately after making it. Do not batch multiple
