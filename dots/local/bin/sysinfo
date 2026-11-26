@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sysinfo — hardware capability overview. Run as root for full detail."""
 
-import subprocess, os, re, socket, platform
+import subprocess, os, re, socket, platform, json, shlex
 
 # ── ANSI ─────────────────────────────────────────────────────────────────────
 RST = "\033[0m";  B = "\033[1m";  DIM = "\033[2m"
@@ -123,8 +123,8 @@ for s in slots:
         spd  = s.get("Configured Memory Speed", s.get("Speed", "?"))
         mfr  = s.get("Manufacturer", "?")
         part = s.get("Part Number", "?").strip()
-        gb   = re.search(r'(\d+)\s*(GB|MB)', sz)
-        if gb: total_gb += int(gb.group(1)) * (1 if gb.group(2) == "GB" else 0.001)
+        gb   = re.search(r'(\d+)\s*([GM]i?B)', sz)
+        if gb: total_gb += int(gb.group(1)) * (1 if gb.group(2).startswith("G") else 0.001)
         row(short, f"{GR}{sz:<10}{RST} {DIM}{typ} @ {spd}    {mfr} {part}{RST}")
     else:
         row(short, f"{DIM}---{RST}")
@@ -137,23 +137,101 @@ print(f"    {DIM}{pop}/{len(slots)} populated    {total_gb:.0f} GB"
 # ═══════════════════════════════════════════════════════════════════════════════
 heading("STORAGE")
 
-lsblk = run("lsblk -d -b -o NAME,SIZE,MODEL,ROTA,TRAN,TYPE")
-for line in lsblk.splitlines()[1:]:
-    parts = line.split(None, 5)
-    if len(parts) < 4 or parts[-1] != "disk": continue
-    name = parts[0]
-    size = int(parts[1]) if parts[1].isdigit() else 0
-    rota_val = parts[-3] if len(parts) > 3 else "?"
-    tran_val = parts[-2] if len(parts) >= 5 else "?"
-    model_parts = parts[2:-3] if len(parts) > 5 else [parts[2]] if len(parts) > 4 else []
-    model = " ".join(model_parts).strip()
-    if model in ("0","1"): model = ""
+# JSON output: whitespace-split parsing breaks on MODEL strings with spaces.
+try:
+    bdevs = json.loads(run("lsblk -d -b -J -o NAME,SIZE,MODEL,ROTA,TRAN,TYPE")
+                       or "{}").get("blockdevices", [])
+except Exception:
+    bdevs = []
+for d in bdevs:
+    if d.get("type") != "disk": continue
+    name = d.get("name", "?")
+    if name.startswith(("zram", "loop", "ram")): continue
+    size = int(d.get("size") or 0)
+    if not size: continue
+    rota = d.get("rota")  # bool in modern lsblk, "0"/"1" in older
+    rota = rota if isinstance(rota, bool) else str(rota) == "1"
+    tran = (d.get("tran") or "").strip()
+    model = (d.get("model") or "").strip()
 
-    kind = "SSD" if rota_val == "0" else "HDD" if rota_val == "1" else "?"
-    proto = "NVMe" if "nvme" in name else tran_val.upper() if tran_val not in ("?","0","1","disk") else ""
+    kind = "HDD" if rota else "SSD"
+    proto = "NVMe" if "nvme" in name else (tran.upper() if tran else "")
     tstr = f"{kind}/{proto}" if proto else kind
 
     row(f"/dev/{name}", f"{WH}{human(size):>8}{RST}  {tstr:<10}  {DIM}{model}{RST}")
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# DISK PERF — brief fio benchmark of large local filesystems
+# ═══════════════════════════════════════════════════════════════════════════════
+NET_FS = ("nfs", "cifs", "smb", "ssh", "fuse.ssh", "9p", "ceph", "gluster",
+          "davfs", "afs", "curlftp", "lustre")
+SKIP_FS = {"tmpfs", "devtmpfs", "overlay", "squashfs", "erofs", "autofs",
+           "ramfs", "vfat", "swap"}
+
+def perf_mounts():
+    """Mounted filesystems that are local (non-network), writable, >100 GB,
+    deduped by backing device (bind mounts / btrfs+ext4 subdir sources)."""
+    try:
+        fss = json.loads(run("findmnt -J -l -b -o TARGET,SOURCE,FSTYPE,SIZE,AVAIL,OPTIONS --real")
+                         or "{}").get("filesystems", [])
+    except Exception:
+        return []
+    best = {}
+    for fs in fss:
+        tgt = fs.get("target") or ""
+        src = fs.get("source") or ""
+        fst = (fs.get("fstype") or "").lower()
+        size = int(fs.get("size") or 0)
+        avail = int(fs.get("avail") or 0)
+        opts = (fs.get("options") or "").split(",")
+        if not (src.startswith("/dev/") or fst == "zfs"): continue
+        if fst in SKIP_FS or fst.startswith(NET_FS): continue
+        if size < 100e9: continue
+        if "ro" in opts: continue
+        if avail < 2 * 1024**3: continue  # room for the test file
+        key = re.sub(r"\[.*\]$", "", src)  # subvol/subdir sources share a device
+        if key not in best or len(tgt) < len(best[key]["target"]):
+            best[key] = fs
+    return sorted(best.values(), key=lambda f: f["target"])
+
+def fio_bench(mnt):
+    """~6s of fio on mnt: returns (seq write B/s, seq read B/s, 4k randread IOPS)."""
+    tf = shlex.quote(os.path.join(mnt, ".sysinfo-fio.tmp"))
+    out = run("sudo fio --output-format=json --direct=1 --ioengine=libaio"
+              f" --filename={tf} --size=256M --runtime=2 --time_based"
+              " --name=seqw --rw=write --bs=1M --iodepth=8"
+              " --name=seqr --stonewall --rw=read --bs=1M --iodepth=8"
+              " --name=randr --stonewall --rw=randread --bs=4k --iodepth=32")
+    run(f"sudo rm -f {tf}")
+    try:
+        jobs = {j["jobname"]: j for j in json.loads(out)["jobs"]}
+        return (jobs["seqw"]["write"]["bw_bytes"],
+                jobs["seqr"]["read"]["bw_bytes"],
+                jobs["randr"]["read"]["iops"])
+    except Exception:
+        return None
+
+def fmt_iops(x):
+    return f"{x/1000:.1f}k" if x >= 1000 else f"{x:.0f}"
+
+mounts = perf_mounts()
+if mounts:
+    heading("DISK PERF")
+    if not run("command -v fio"):
+        print(f"    {DIM}fio not installed; skipping disk benchmarks{RST}")
+    else:
+        print(f"    {DIM}fio, 2s each per fs: seq write / seq read (1M), randread (4k), direct I/O{RST}")
+        for fs in mounts:
+            res = fio_bench(fs["target"])
+            info = f"{DIM}{fs['fstype']:<7}{human(int(fs['size'])):>9}{RST}"
+            if res:
+                wr, rd, iops = res
+                row(fs["target"],
+                    f"{info}   {WH}{human(rd)}/s{RST} {DIM}seq read{RST}   "
+                    f"{WH}{human(wr)}/s{RST} {DIM}seq write{RST}   "
+                    f"{WH}{fmt_iops(iops)} IOPS{RST} {DIM}4k randread{RST}")
+            else:
+                row(fs["target"], f"{info}   {DIM}fio run failed{RST}")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # PCIe
